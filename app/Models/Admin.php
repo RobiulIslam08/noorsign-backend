@@ -136,14 +136,30 @@ class Admin extends Authenticatable
             ? rtrim($request->getSchemeAndHttpHost(), '/')
             : rtrim((string) config('app.url'), '/');
 
-        return $base.'/storage/'.$this->photo;
+        return $base.'/api/admins/'.$this->id.'/photo';
+    }
+
+    public function photoDisk(): ?string
+    {
+        if (! $this->photo) {
+            return null;
+        }
+
+        if (Storage::disk('local')->exists($this->photo)) {
+            return 'local';
+        }
+
+        if (Storage::disk('public')->exists($this->photo)) {
+            return 'public';
+        }
+
+        return null;
     }
 
     public function storePhoto(UploadedFile $file): void
     {
         $this->deletePhotoFile();
-        $this->photo = $file->store('admin-photos', 'public');
-        $this->publishPublicFile($this->photo);
+        $this->photo = $file->store('admin-photos', 'local');
     }
 
     public function deletePhotoFile(): void
@@ -152,37 +168,15 @@ class Admin extends Authenticatable
             return;
         }
 
-        Storage::disk('public')->delete($this->photo);
+        foreach (['local', 'public'] as $disk) {
+            if (Storage::disk($disk)->exists($this->photo)) {
+                Storage::disk($disk)->delete($this->photo);
+            }
+        }
 
         $publicCopy = public_path('storage/'.$this->photo);
         if (is_file($publicCopy)) {
             @unlink($publicCopy);
-        }
-    }
-
-    public function publishPublicFile(?string $relativePath): void
-    {
-        if (! $relativePath) {
-            return;
-        }
-
-        $source = Storage::disk('public')->path($relativePath);
-        if (! is_file($source)) {
-            return;
-        }
-
-        $destination = public_path('storage/'.$relativePath);
-        $directory = dirname($destination);
-
-        if (! is_dir($directory)) {
-            mkdir($directory, 0755, true);
-        }
-
-        $sourceReal = realpath($source) ?: $source;
-        $destinationReal = is_file($destination) ? (realpath($destination) ?: $destination) : $destination;
-
-        if ($sourceReal !== $destinationReal) {
-            copy($source, $destination);
         }
     }
 

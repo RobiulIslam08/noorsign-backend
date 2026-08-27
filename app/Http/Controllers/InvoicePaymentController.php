@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Invoice;
 use App\Models\InvoicePayment;
 use App\Services\ZatcaTaxEngine;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -14,7 +15,7 @@ class InvoicePaymentController extends Controller
     public function store(Request $request, ?string $invoice = null)
     {
         $validated = $request->validate([
-            'invoice_id' => ['nullable'],
+            'invoice_id' => ['nullable', 'integer', 'exists:invoices,id'],
             'invoice_number' => ['nullable', 'string', 'max:120'],
             'amount' => ['required', 'numeric', 'min:0'],
             'discount_amount' => ['nullable', 'numeric', 'min:0'],
@@ -25,7 +26,7 @@ class InvoicePaymentController extends Controller
         $invoiceNumber = $invoice ?: ($validated['invoice_number'] ?? null);
         $record = Invoice::findByKey($validated['invoice_id'] ?? null, $invoiceNumber);
 
-        if (!$record) {
+        if (! $record) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invoice not found. Open a saved invoice, then collect due.',
@@ -48,15 +49,21 @@ class InvoicePaymentController extends Controller
             ], 422);
         }
 
-        $result = DB::transaction(function () use ($record, $cash, $discount, $validated) {
-            return $this->applyPayment(
-                $record,
-                $cash,
-                $discount,
-                $validated['method'] ?? 'cash',
-                $validated['note'] ?? null
-            );
-        });
+        try {
+            $result = DB::transaction(function () use ($record, $cash, $discount, $validated) {
+                $locked = Invoice::query()->whereKey($record->id)->lockForUpdate()->firstOrFail();
+
+                return $this->applyPayment(
+                    $locked,
+                    $cash,
+                    $discount,
+                    $validated['method'] ?? 'cash',
+                    $validated['note'] ?? null
+                );
+            });
+        } catch (HttpResponseException $exception) {
+            throw $exception;
+        }
 
         return $this->paymentResponse($result);
     }
@@ -69,6 +76,7 @@ class InvoicePaymentController extends Controller
             'method' => ['nullable', 'string', 'in:cash,mada,transfer'],
             'note' => ['nullable', 'string', 'max:1000'],
             'customer' => ['nullable', 'string', 'max:255'],
+            'customer_id' => ['nullable', 'integer', 'exists:customers,id'],
             'customer_key' => ['nullable', 'string', 'max:255'],
             'customer_company' => ['nullable', 'string', 'max:255'],
             'customer_name' => ['nullable', 'string', 'max:255'],
@@ -87,6 +95,7 @@ class InvoicePaymentController extends Controller
         }
 
         $identifiers = array_filter([
+            $validated['customer_id'] ?? null,
             $validated['customer_company'] ?? null,
             $validated['customer_name'] ?? null,
             $validated['customer'] ?? null,
@@ -125,7 +134,7 @@ class InvoicePaymentController extends Controller
                 $payment = $this->applyPayment($invoice, $cash, $discount, $method, $note);
                 $receipts[] = $payment['receipt'];
                 $updated[] = $payment['source_invoice'];
-                if (!empty($payment['payment_invoice'])) {
+                if (! empty($payment['payment_invoice'])) {
                     $paymentInvoices[] = $payment['payment_invoice'];
                     $updated[] = $payment['payment_invoice'];
                 }
@@ -134,11 +143,11 @@ class InvoicePaymentController extends Controller
             }
 
             if (empty($receipts)) {
-                abort(422, 'No due invoices found for this customer.');
+                $this->reject('No due invoices found for this customer.');
             }
 
             if ($cashRemaining > 0.009 || $discountRemaining > 0.009) {
-                abort(422, 'Payment or discount exceeds customer due.');
+                $this->reject('Payment or discount exceeds customer due.');
             }
 
             return [
@@ -160,7 +169,7 @@ class InvoicePaymentController extends Controller
 
     public function show(string $receiptNumber)
     {
-        if (!Schema::hasTable('invoice_payments')) {
+        if (! Schema::hasTable('invoice_payments')) {
             $invoice = Invoice::query()->where('invoice_number', $receiptNumber)->first();
             if ($invoice) {
                 return response()->json([
@@ -180,17 +189,25 @@ class InvoicePaymentController extends Controller
             ->where('receipt_number', $receiptNumber)
             ->firstOrFail();
 
+        $source = $payment->invoice;
+
         return response()->json([
             'success' => true,
             'receipt' => [
                 'id' => $payment->id,
                 'receipt_number' => $payment->receipt_number,
-                'invoice_number' => $payment->invoice?->invoice_number,
+                'invoice_number' => $source?->invoice_number,
+                'payment_invoice_number' => $payment->receipt_number,
+                'customer_name' => $source?->customer_name,
+                'customer_company' => $source?->customer_company,
                 'amount' => (float) $payment->amount,
+                'discount_amount' => (float) ($payment->discount_amount ?? 0),
                 'method' => $payment->method,
                 'note' => $payment->note,
                 'paid_at' => optional($payment->paid_at)->toIso8601String(),
-                'currency' => $payment->invoice?->currency,
+                'remaining_due' => (float) ($source?->due_amount ?? 0),
+                'invoice_status' => $source?->status,
+                'currency' => $source?->currency,
             ],
         ]);
     }
@@ -213,10 +230,6 @@ class InvoicePaymentController extends Controller
 
     private function dueInvoicesForCustomer(array $validated)
     {
-        $company = strtolower(trim((string) ($validated['customer_company'] ?? '')));
-        $name = strtolower(trim((string) ($validated['customer_name'] ?? '')));
-        $customer = strtolower(trim((string) ($validated['customer'] ?? $validated['customer_key'] ?? '')));
-
         $query = Invoice::query()
             ->where('due_amount', '>', 0)
             ->where('invoice_number', 'not like', 'INV-PAY-%');
@@ -228,16 +241,43 @@ class InvoicePaymentController extends Controller
             });
         }
 
+        $customerId = $validated['customer_id'] ?? null;
+        if ($customerId && Schema::hasColumn('invoices', 'customer_id')) {
+            return $query
+                ->where('customer_id', $customerId)
+                ->orderBy('invoice_date')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+        }
+
+        $company = strtolower(trim((string) ($validated['customer_company'] ?? '')));
+        $name = strtolower(trim((string) ($validated['customer_name'] ?? '')));
+        $customer = strtolower(trim((string) ($validated['customer'] ?? $validated['customer_key'] ?? '')));
+
         return $query
-            ->where(function ($query) use ($company, $name, $customer) {
+            ->where(function ($inner) use ($company, $name, $customer) {
+                if ($company !== '' && $name !== '') {
+                    $inner->whereRaw('LOWER(TRIM(customer_company)) = ?', [$company])
+                        ->whereRaw('LOWER(TRIM(customer_name)) = ?', [$name]);
+
+                    return;
+                }
+
                 if ($company !== '') {
-                    $query->orWhereRaw('LOWER(TRIM(customer_company)) = ?', [$company]);
+                    $inner->whereRaw('LOWER(TRIM(customer_company)) = ?', [$company]);
+
+                    return;
                 }
+
                 if ($name !== '') {
-                    $query->orWhereRaw('LOWER(TRIM(customer_name)) = ?', [$name]);
+                    $inner->whereRaw('LOWER(TRIM(customer_name)) = ?', [$name]);
+
+                    return;
                 }
+
                 if ($customer !== '') {
-                    $query->orWhereRaw('LOWER(TRIM(customer_company)) = ?', [$customer])
+                    $inner->whereRaw('LOWER(TRIM(customer_company)) = ?', [$customer])
                         ->orWhereRaw('LOWER(TRIM(customer_name)) = ?', [$customer]);
                 }
             })
@@ -249,9 +289,8 @@ class InvoicePaymentController extends Controller
 
     private function applyPayment(Invoice $invoice, float $cash, float $discount, string $method, ?string $note): array
     {
-        $invoice->refresh();
         if ($invoice->isCollectionDocument()) {
-            abort(422, 'Collection invoices cannot be paid again.');
+            $this->reject('Collection invoices cannot be paid again.');
         }
         $due = round((float) $invoice->due_amount, 2);
         $cash = round(max(0, $cash), 2);
@@ -259,11 +298,11 @@ class InvoicePaymentController extends Controller
         $settled = round($cash + $discount, 2);
 
         if ($settled <= 0) {
-            abort(422, 'Enter a pay amount or a discount.');
+            $this->reject('Enter a pay amount or a discount.');
         }
 
         if ($settled > $due + 0.009) {
-            abort(422, 'Pay amount plus discount cannot exceed due.');
+            $this->reject('Pay amount plus discount cannot exceed due.');
         }
 
         $paid = round((float) $invoice->paid_amount + $cash, 2);
@@ -296,14 +335,18 @@ class InvoicePaymentController extends Controller
         ];
 
         if (Schema::hasTable('invoice_payments')) {
-            InvoicePayment::create([
+            $payload = [
                 'invoice_id' => $invoice->id,
                 'receipt_number' => $paymentInvoice->invoice_number,
                 'amount' => $cash,
                 'method' => $method,
                 'note' => $note,
                 'paid_at' => now(),
-            ]);
+            ];
+            if (Schema::hasColumn('invoice_payments', 'discount_amount')) {
+                $payload['discount_amount'] = $discount;
+            }
+            InvoicePayment::create($payload);
         }
 
         return [
@@ -328,6 +371,7 @@ class InvoicePaymentController extends Controller
 
         $attributes = [
             'invoice_number' => $this->nextPaymentInvoiceNumber(),
+            'customer_id' => $source->customer_id,
             'customer_name' => $source->customer_name,
             'customer_company' => $source->customer_company,
             'customer_phone' => $source->customer_phone,
@@ -355,13 +399,25 @@ class InvoicePaymentController extends Controller
             'customer_postal_code',
             'customer_cust_supp_id',
             'customer_quotation_no',
+            'seller_name',
+            'seller_name_ar',
+            'seller_vat_number',
+            'seller_cr_number',
+            'seller_phone',
+            'seller_email',
+            'seller_website',
+            'seller_address',
+            'seller_building_no',
+            'seller_street_name',
+            'seller_district_name',
+            'seller_city',
+            'seller_zip_code',
+            'created_by_name',
         ];
 
         foreach ($snapshotColumns as $column) {
             if (Schema::hasColumn('invoices', $column)) {
                 $attributes[$column] = $source->{$column};
-            } else {
-                unset($attributes[$column]);
             }
         }
 
@@ -379,18 +435,19 @@ class InvoicePaymentController extends Controller
         $methodLabel = strtoupper($method);
         $detail = "Original invoice {$source->invoice_number} | Original due {$originalDue} | Pay {$cash} | Discount {$discount} | Remaining {$remainingDue} | {$methodLabel}";
         if ($note) {
-            $detail .= ' | ' . $note;
+            $detail .= ' | '.$note;
         }
         if (strlen($detail) > 250) {
-            $detail = substr($detail, 0, 247) . '...';
+            $detail = substr($detail, 0, 247).'...';
         }
 
+        $lineAmount = $breakdown['total_payable'];
         $paymentInvoice->items()->createMany([
             [
                 'product_name' => "Due settlement for invoice {$source->invoice_number}",
                 'quantity' => 1,
-                'unit_price' => $regular,
-                'line_total' => $regular,
+                'unit_price' => $lineAmount,
+                'line_total' => $lineAmount,
             ],
             [
                 'product_name' => $detail,
@@ -406,9 +463,17 @@ class InvoicePaymentController extends Controller
     private function nextPaymentInvoiceNumber(): string
     {
         do {
-            $number = 'INV-PAY-' . now()->format('YmdHis') . random_int(10, 99);
+            $number = 'INV-PAY-'.now()->format('YmdHis').random_int(10, 99);
         } while (Invoice::where('invoice_number', $number)->exists());
 
         return $number;
+    }
+
+    private function reject(string $message, int $status = 422): never
+    {
+        throw new HttpResponseException(response()->json([
+            'success' => false,
+            'message' => $message,
+        ], $status));
     }
 }

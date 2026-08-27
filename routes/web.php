@@ -12,9 +12,16 @@ Route::get('/storage/{path}', function (string $path) {
         abort(404);
     }
 
+    if (! str_starts_with($path, 'company-logos/')) {
+        abort(404);
+    }
+
     if (! Storage::disk('public')->exists($path)) {
         abort(404);
     }
 
-    return Storage::disk('public')->response($path);
+    return Storage::disk('public')->response($path, null, [
+        'Cache-Control' => 'public, max-age=86400',
+        'Access-Control-Allow-Origin' => '*',
+    ]);
 })->where('path', '.*');

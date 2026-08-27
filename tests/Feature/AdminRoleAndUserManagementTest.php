@@ -245,7 +245,7 @@ class AdminRoleAndUserManagementTest extends TestCase
 
     public function test_profile_photo_can_be_updated(): void
     {
-        Storage::fake('public');
+        Storage::fake('local');
         $staff = Admin::factory()->staffManager()->create();
         $photo = $this->fakeJpegUpload();
 
@@ -259,7 +259,7 @@ class AdminRoleAndUserManagementTest extends TestCase
 
         $staff->refresh();
         $this->assertNotEmpty($staff->photo);
-        Storage::disk('public')->assertExists($staff->photo);
+        Storage::disk('local')->assertExists($staff->photo);
     }
 
     private function fakeJpegUpload(): UploadedFile

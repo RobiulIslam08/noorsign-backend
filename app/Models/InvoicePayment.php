@@ -13,6 +13,7 @@ class InvoicePayment extends Model
         'invoice_id',
         'receipt_number',
         'amount',
+        'discount_amount',
         'method',
         'note',
         'paid_at',
@@ -20,6 +21,7 @@ class InvoicePayment extends Model
 
     protected $casts = [
         'amount' => 'decimal:2',
+        'discount_amount' => 'decimal:2',
         'paid_at' => 'datetime',
     ];
 

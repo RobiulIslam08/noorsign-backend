@@ -7,15 +7,37 @@ use Illuminate\Http\Request;
 
 class CustomerController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $customers = Customer::query()
-            ->latest('id')
-            ->get();
+        $query = Customer::query()->latest('id');
+
+        if ($request->has('page')) {
+            $perPage = min(100, max(1, (int) $request->integer('per_page', 50)));
+            $page = $query->paginate($perPage);
+
+            return response()->json([
+                'success' => true,
+                'customers' => $page->items(),
+                'meta' => [
+                    'current_page' => $page->currentPage(),
+                    'last_page' => $page->lastPage(),
+                    'per_page' => $page->perPage(),
+                    'total' => $page->total(),
+                ],
+            ]);
+        }
 
         return response()->json([
             'success' => true,
-            'customers' => $customers,
+            'customers' => $query->get(),
+        ]);
+    }
+
+    public function show(Customer $customer)
+    {
+        return response()->json([
+            'success' => true,
+            'customer' => $customer,
         ]);
     }
 
@@ -43,6 +65,10 @@ class CustomerController extends Controller
 
     private function validatedPayload(Request $request): array
     {
+        if ($request->exists('email') && ! $request->filled('email')) {
+            $request->merge(['email' => null]);
+        }
+
         return $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'company' => ['nullable', 'string', 'max:255'],

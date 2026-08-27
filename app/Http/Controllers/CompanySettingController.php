@@ -37,8 +37,15 @@ class CompanySettingController extends Controller
 
     public function update(Request $request)
     {
+        foreach (['email', 'website', 'name_ar'] as $field) {
+            if ($request->exists($field) && ! $request->filled($field)) {
+                $request->merge([$field => null]);
+            }
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
+            'name_ar' => ['nullable', 'string', 'max:255'],
             'vat_number' => ['nullable', 'string', 'max:100'],
             'cr_number' => ['nullable', 'string', 'max:100'],
             'email' => ['nullable', 'email', 'max:255'],
@@ -50,7 +57,7 @@ class CompanySettingController extends Controller
             'city' => ['nullable', 'string', 'max:255'],
             'zip_code' => ['nullable', 'string', 'max:20'],
             'address' => ['nullable', 'string', 'max:1000'],
-            'logo' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,svg,ico', 'max:2048'],
+            'logo' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,ico', 'max:2048'],
         ]);
 
         $companySetting = $this->firstOrCreateDefault();
@@ -76,6 +83,7 @@ class CompanySettingController extends Controller
     {
         return [
             'name' => $companySetting->name,
+            'name_ar' => $companySetting->name_ar,
             'logo_path' => $companySetting->logo_path,
             'logo_url' => $companySetting->logoUrl($request),
             'logo_updated_at' => $companySetting->updated_at?->timestamp,
@@ -103,6 +111,7 @@ class CompanySettingController extends Controller
 
         return CompanySetting::create([
             'name' => 'Noor Sign',
+            'name_ar' => '',
             'logo_path' => null,
             'vat_number' => '',
             'cr_number' => '',

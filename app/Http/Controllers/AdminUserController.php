@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Admin;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
 class AdminUserController extends Controller
@@ -58,6 +59,18 @@ class AdminUserController extends Controller
             'message' => 'User created successfully.',
             'admin' => $admin->fresh()->toApiArray($request),
         ], 201);
+    }
+
+    public function photo(Request $request, Admin $admin)
+    {
+        $disk = $admin->photoDisk();
+        if (! $admin->photo || ! $disk || ! Storage::disk($disk)->exists($admin->photo)) {
+            abort(404);
+        }
+
+        return Storage::disk($disk)->response($admin->photo, null, [
+            'Cache-Control' => 'private, max-age=86400',
+        ]);
     }
 
     public function show(Request $request, Admin $admin)

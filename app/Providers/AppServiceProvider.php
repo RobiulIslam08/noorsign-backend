@@ -19,6 +19,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        $minutes = (int) env('SANCTUM_TOKEN_EXPIRATION', 480);
+        config(['sanctum.expiration' => $minutes > 0 ? $minutes : 480]);
     }
 }

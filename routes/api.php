@@ -9,7 +9,8 @@ use App\Http\Controllers\InvoicePaymentController;
 use App\Http\Controllers\ProductController;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/admin/login', [AdminAuthController::class, 'login']);
+Route::post('/admin/login', [AdminAuthController::class, 'login'])
+    ->middleware('throttle:5,1');
 
 Route::get('/health', function () {
     return response()->json(['status' => 'ok']);
@@ -27,12 +28,17 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('admin.role:super_admin,admin');
 
     Route::get('/customers', [CustomerController::class, 'index']);
+    Route::get('/customers/{customer}', [CustomerController::class, 'show'])->whereNumber('customer');
     Route::post('/customers', [CustomerController::class, 'store']);
     Route::post('/customers/due-payments', [InvoicePaymentController::class, 'storeCustomerDue']);
     Route::put('/customers/{customer}', [CustomerController::class, 'update'])->whereNumber('customer');
     Route::post('/customers/{customer}', [CustomerController::class, 'update'])->whereNumber('customer');
     Route::get('/products', [ProductController::class, 'index']);
+    Route::get('/products/{product}', [ProductController::class, 'show'])->whereNumber('product');
     Route::post('/products', [ProductController::class, 'store']);
+    Route::put('/products/{product}', [ProductController::class, 'update'])->whereNumber('product');
+    Route::post('/products/{product}', [ProductController::class, 'update'])->whereNumber('product');
+    Route::delete('/products/{product}', [ProductController::class, 'destroy'])->whereNumber('product');
     Route::get('/invoices', [InvoiceController::class, 'index']);
     Route::post('/invoices', [InvoiceController::class, 'store']);
     Route::get('/invoices/{invoice}', [InvoiceController::class, 'show'])
@@ -43,6 +49,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/invoices/{invoice}/payments', [InvoicePaymentController::class, 'store'])
         ->where('invoice', '[A-Za-z0-9._-]+');
     Route::get('/payments/{receiptNumber}', [InvoicePaymentController::class, 'show']);
+
+    Route::get('/admins/{admin}/photo', [AdminUserController::class, 'photo'])->whereNumber('admin');
 
     Route::middleware('admin.role:super_admin,admin')->group(function () {
         Route::get('/admins', [AdminUserController::class, 'index']);

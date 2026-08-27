@@ -11,6 +11,7 @@ class Invoice extends Model
 
     protected $fillable = [
         'invoice_number',
+        'customer_id',
         'customer_name',
         'customer_company',
         'customer_phone',
@@ -35,6 +36,20 @@ class Invoice extends Model
         'paid_amount',
         'due_amount',
         'currency',
+        'seller_name',
+        'seller_name_ar',
+        'seller_vat_number',
+        'seller_cr_number',
+        'seller_phone',
+        'seller_email',
+        'seller_website',
+        'seller_address',
+        'seller_building_no',
+        'seller_street_name',
+        'seller_district_name',
+        'seller_city',
+        'seller_zip_code',
+        'created_by_name',
         'reference_invoice_number',
         'document_type',
         'payment_method',
@@ -43,6 +58,11 @@ class Invoice extends Model
     public function items()
     {
         return $this->hasMany(InvoiceItem::class);
+    }
+
+    public function customer()
+    {
+        return $this->belongsTo(Customer::class);
     }
 
     public function payments()
